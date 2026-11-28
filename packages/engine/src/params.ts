@@ -63,6 +63,9 @@ export const BREAK_AFTER_CONTINUOUS_MINUTES = 20;
 /** §04 Curriculum / EU-026 — suggested stretch break length (seconds). */
 export const BREAK_DURATION_SEC = 30;
 
+/** §05 UX — how long the line result stays unless dismissed (ms). */
+export const LINE_RESULT_STRIP_MS = 2_000;
+
 /** §04 Curriculum — stop introducing new keys after this many minutes per day. */
 export const NEW_KEYS_DAILY_CAP_MINUTES = 30;
 

@@ -14,6 +14,7 @@
     track,
     levels = {} as Record<string, number>,
     reducedMotion = false,
+    onStart,
     extras,
   }: {
     t: typeof en;
@@ -23,6 +24,7 @@
     track: string;
     levels?: Record<string, number>;
     reducedMotion?: boolean;
+    onStart: () => void;
     extras?: Snippet;
   } = $props();
 </script>
@@ -36,13 +38,16 @@
     <section class="hero-card">
       <span class="eyebrow">{t.today.sessionLabel}</span>
       <p class="lead">{t.today.handsHint}</p>
-      <Button kbd="Enter">{t.today.startCta}</Button>
+      <div class="hero-actions">
+        <Button kbd="Enter" onclick={onStart}>{t.today.startCta}</Button>
+        <p class="hero-hint">{t.today.start}</p>
+      </div>
     </section>
     <section class="side-cards">
       <div class="panel">
         <div class="row">
-          <span>{t.today.streak}</span>
-          <strong>{streakDays} {t.today.days}</strong>
+          <span class="panel-label">{t.today.streak}</span>
+          <strong class="stat">{streakDays} {t.today.days}</strong>
         </div>
         <p class="hint">{t.today.streakHint}</p>
       </div>
@@ -70,7 +75,6 @@
       <p class="hint">{t.today.guidePeek}</p>
     </div>
   </section>
-  <p class="hint">{t.today.start}</p>
 </HubShell>
 
 <style>
@@ -83,12 +87,14 @@
   }
   h1 {
     margin: 0;
-    font-size: 34px;
+    font-size: clamp(28px, 4vw, 34px);
+    font-weight: 700;
     letter-spacing: -0.02em;
   }
   h2 {
     margin: 0;
     font-size: 18px;
+    font-weight: 700;
   }
   .meta {
     font-size: 15px;
@@ -96,20 +102,25 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    grid-template-columns: minmax(0, 1.6fr) minmax(240px, 0.9fr);
     gap: 16px;
   }
+  @media (max-width: 900px) {
+    .grid {
+      grid-template-columns: 1fr;
+    }
+  }
   .hero-card {
-    grid-column: 1 / -1;
     padding: 28px;
     border-radius: 18px;
-    background: var(--color-ink-primary, #16181d);
-    color: var(--color-ink-on-accent, #fff);
+    background: #16181d;
+    color: #fff;
     display: flex;
     flex-direction: column;
     gap: 18px;
   }
-  :global([data-theme='dark']) .hero-card {
+  :global([data-theme='dark']) .hero-card,
+  :global([data-theme='high-contrast']) .hero-card {
     background: var(--color-surface-card, #1b1e23);
     border: 1px solid var(--color-surface-border, #2a2e35);
     color: var(--color-ink-primary, #eceae4);
@@ -123,8 +134,22 @@
   }
   .lead {
     margin: 0;
-    font-size: 18px;
-    line-height: 1.45;
+    font-size: 22px;
+    line-height: 1.35;
+    font-weight: 700;
+  }
+  .hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+  }
+  .hero-hint {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.4;
+    opacity: 0.8;
+    max-width: 22rem;
   }
   .side-cards {
     display: flex;
@@ -140,10 +165,20 @@
     flex-direction: column;
     gap: 10px;
   }
+  .panel-label {
+    font-size: 14px;
+    color: var(--color-ink-secondary, #5b616b);
+  }
+  .stat {
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
   .row {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
+    gap: 12px;
   }
   .guide {
     display: flex;
@@ -163,7 +198,26 @@
   }
   .hint {
     margin: 0;
-    font-size: 13px;
+    font-size: 14px;
+    line-height: 1.45;
     color: var(--color-ink-secondary, #5b616b);
+  }
+  :global(.side-cards .panel h2) {
+    margin: 0;
+    font-size: 16px;
+  }
+  :global(.side-cards .panel button) {
+    font: inherit;
+    font-family: var(--font-family-ui, 'Atkinson Hyperlegible', system-ui, sans-serif);
+    font-size: 15px;
+    font-weight: 700;
+    min-height: var(--target-touch, 44px);
+    padding: 10px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--color-accent, #2f5bea);
+    background: transparent;
+    color: var(--color-accent, #2f5bea);
+    cursor: pointer;
+    align-self: flex-start;
   }
 </style>

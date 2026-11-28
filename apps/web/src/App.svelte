@@ -4,6 +4,7 @@
     BLIND_CHECK_DURATION_SEC,
     BREAK_AFTER_CONTINUOUS_MINUTES,
     BREAK_DURATION_SEC,
+    LINE_RESULT_STRIP_MS,
     canStartCommitWeek,
     commitWeekComplete,
     createSeededRandom,
@@ -13,6 +14,7 @@
     createPairStat,
     netWpm,
     accuracy as metricAccuracy,
+    placeLearner,
     planSession,
     tryUnlockNextGroup,
     unlockedTypingChars,
@@ -24,7 +26,6 @@
   } from '@eyesup/engine';
   import en from '@eyesup/ui/strings/en.json';
   import fr from '@eyesup/ui/strings/fr.json';
-  import CrossoverChart from '@eyesup/ui/CrossoverChart.svelte';
   import Hands from '@eyesup/ui/Hands.svelte';
   import Keyboard from './components/Keyboard.svelte';
   import TypingSurface from './components/TypingSurface.svelte';
@@ -33,7 +34,9 @@
   import QuestionsScreen from './screens/QuestionsScreen.svelte';
   import ResultScreen from './screens/ResultScreen.svelte';
   import TodayScreen from './screens/TodayScreen.svelte';
-  import HubShell from './screens/HubShell.svelte';
+  import ProgressScreen from './screens/ProgressScreen.svelte';
+  import LibraryScreen from './screens/LibraryScreen.svelte';
+  import SettingsScreen from './screens/SettingsScreen.svelte';
   import { applyDisplaySettings, DEFAULT_ACCESS } from './lib/display.js';
   import { getContentPackForLayout, LAYOUTS } from './lib/content.js';
   import { layoutWithFingerMap } from './lib/fingerMap.js';
@@ -165,6 +168,10 @@
   let probeB3Started = $state(0);
   let probeB3RemainingSec = $state(0);
   let probeBDone = $state(false);
+  let probeBPlacing = $state(false);
+  let probeBPlaceError = $state('');
+  /** Non-reactive: a $state timer id would re-enter the B3 expiry effect. */
+  let probeB3EndTimerId = 0;
   let probeBAccurateCodes = $state<string[]>([]);
   let probeErrors = $state(new Set<number>());
   let placementReason = $state('');
@@ -396,6 +403,14 @@
   });
 
   $effect(() => {
+    if (sessionUi !== 'lineResult') return;
+    const id = window.setTimeout(() => {
+      if (sessionUi === 'lineResult') advanceAfterLine();
+    }, LINE_RESULT_STRIP_MS);
+    return () => window.clearTimeout(id);
+  });
+
+  $effect(() => {
     if (sessionUi !== 'breakCard' || breakEndsAt <= 0) {
       breakRemainingSec = 0;
       return;
@@ -433,18 +448,44 @@
   });
 
   $effect(() => {
-    if (route !== 'probe-b' || probeBPhase !== 'b3' || !probeB3Started || probeBDone) {
-      if (route !== 'probe-b' || probeBPhase !== 'b3') probeB3RemainingSec = 0;
+    // Stop (and do not re-arm) once typing finished or placement failed — otherwise
+    // flipping probeBDone back to false after an error schedules finishProbeB3 in 0ms.
+    if (
+      route !== 'probe-b' ||
+      probeBPhase !== 'b3' ||
+      !probeB3Started ||
+      probeBDone ||
+      probeBPlaceError
+    ) {
+      if (route !== 'probe-b' || probeBPhase !== 'b3') {
+        if (probeB3EndTimerId) {
+          window.clearTimeout(probeB3EndTimerId);
+          probeB3EndTimerId = 0;
+        }
+        if (!probeBDone) probeB3RemainingSec = 0;
+      }
       return;
     }
+    const startedAt = probeB3Started;
     const tick = () => {
-      const left = Math.max(0, Math.ceil((20_000 - (performance.now() - probeB3Started)) / 1000));
+      const left = Math.max(0, Math.ceil((20_000 - (performance.now() - startedAt)) / 1000));
       probeB3RemainingSec = left;
-      if (left <= 0) finishProbeB3();
     };
     tick();
-    const id = window.setInterval(tick, 200);
-    return () => window.clearInterval(id);
+    const intervalId = window.setInterval(tick, 200);
+    const remainingMs = Math.max(0, 20_000 - (performance.now() - startedAt));
+    if (probeB3EndTimerId) window.clearTimeout(probeB3EndTimerId);
+    const endId = window.setTimeout(() => {
+      probeB3EndTimerId = 0;
+      probeB3RemainingSec = 0;
+      finishProbeB3();
+    }, remainingMs);
+    probeB3EndTimerId = endId;
+    return () => {
+      window.clearInterval(intervalId);
+      window.clearTimeout(endId);
+      if (probeB3EndTimerId === endId) probeB3EndTimerId = 0;
+    };
   });
 
   $effect(() => {
@@ -757,6 +798,15 @@
       return;
     }
     if (route === 'probe-b') {
+      if (
+        e.key === 'Enter' &&
+        probeBPhase === 'b3' &&
+        (probeB3RemainingSec <= 0 || probeBPlaceError || probeBDone)
+      ) {
+        e.preventDefault();
+        finishProbeB3();
+        return;
+      }
       onProbeBKey(e);
       return;
     }
@@ -771,11 +821,17 @@
         return;
       }
       if (e.key === 'Enter') {
+        // Don't steal Enter from an open <select>.
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'SELECT' || tag === 'OPTION') return;
+        e.preventDefault();
         void continueFromResult();
       }
       return;
     }
     if (route === 'today' && e.key === 'Enter') {
+      // Prevent focused Start button from also firing onclick → startSession twice.
+      e.preventDefault();
       if (updateWaiting && !inPracticeSession()) {
         void installWaitingUpdate();
         return;
@@ -785,6 +841,8 @@
     }
     if (route === 'practice') {
       if (sessionUi === 'lineResult' && e.key === 'Enter') {
+        // Prevent focused nav <a> from stealing Enter.
+        e.preventDefault();
         advanceAfterLine();
         return;
       }
@@ -794,31 +852,24 @@
         return;
       }
       if (sessionUi === 'unlockCard' && e.key === 'Enter') {
-        if (unlockLeadsToSummary) {
-          unlockLeadsToSummary = false;
-          sessionUi = 'summary';
-          return;
-        }
-        sessionUi = 'handsReady';
-        inputState = createFreshInput();
-        linePlay = createLinePlay();
+        e.preventDefault();
+        continueFromUnlock();
         return;
       }
       if (sessionUi === 'breakCard' && e.key === 'Enter') {
-        continuousMs = 0;
-        breakEndsAt = 0;
-        sessionUi = 'typing';
-        linePlay = { ...createLinePlay(), startedAt: performance.now() };
-        armBlindIfNeeded();
+        e.preventDefault();
+        skipBreak();
         return;
       }
       if (sessionUi === 'summary' && e.key === 'Enter') {
-        if (updateWaiting) {
-          void installWaitingUpdate();
-          return;
-        }
-        timedTestMode = false;
-        navigate('today');
+        e.preventDefault();
+        leaveSummary();
+        return;
+      }
+      // Timed test is closing: ignore further typing so we do not overwrite
+      // end-of-test metrics, persistLine, or flip to lineResult mid-finishSession.
+      if (endingTimedTest) {
+        e.preventDefault();
         return;
       }
       const result = handlePracticeKey(e, {
@@ -861,6 +912,7 @@
       if (
         timedTestMode &&
         timedTestEndsAt > 0 &&
+        !endingTimedTest &&
         sessionUi === 'typing' &&
         performance.now() >= timedTestEndsAt
       ) {
@@ -895,13 +947,26 @@
     }
   }
 
+  let endingTimedTest = false;
+
   function endTimedTestEarly() {
+    if (endingTimedTest) return;
+    endingTimedTest = true;
     const elapsed = Math.max(1, performance.now() - (linePlay.startedAt || performance.now()));
     lastLineWpm = netWpm(linePlay.caret, linePlay.errors.size, elapsed);
     lastLineAcc = metricAccuracy(linePlay.correctFirst, Math.max(1, linePlay.totalKeys));
     sessionActiveMs += elapsed;
-    sessionUi = 'summary';
-    void finishSession();
+    // Do not set summary here (finishSession may show unlockCard). Practice
+    // keydown bails while endingTimedTest so post-expiry keys cannot complete
+    // the line, persist, or arm the lineResult auto-advance.
+    void finishSession()
+      .catch((err) => {
+        console.error('EyesUp: finishSession failed', err);
+        sessionUi = 'summary';
+      })
+      .finally(() => {
+        endingTimedTest = false;
+      });
   }
 
   async function continueFromResult() {
@@ -990,14 +1055,56 @@
     }
   }
 
+  let advancingAfterLine = false;
+
+  function continueFromUnlock() {
+    if (unlockLeadsToSummary) {
+      unlockLeadsToSummary = false;
+      sessionUi = 'summary';
+      return;
+    }
+    sessionUi = 'handsReady';
+    inputState = createFreshInput();
+    linePlay = createLinePlay();
+  }
+
+  function skipBreak() {
+    continuousMs = 0;
+    breakEndsAt = 0;
+    sessionUi = 'typing';
+    linePlay = { ...createLinePlay(), startedAt: performance.now() };
+    armBlindIfNeeded();
+  }
+
+  function leaveSummary() {
+    if (updateWaiting) {
+      void installWaitingUpdate();
+      return;
+    }
+    timedTestMode = false;
+    navigate('today');
+  }
+
   function advanceAfterLine() {
+    if (sessionUi !== 'lineResult' || advancingAfterLine) return;
+    advancingAfterLine = true;
     if (continuousMs >= BREAK_AFTER_CONTINUOUS_MINUTES * 60_000) {
       breakEndsAt = performance.now() + BREAK_DURATION_SEC * 1000;
       sessionUi = 'breakCard';
+      advancingAfterLine = false;
       return;
     }
     if (timedTestMode || lineIndex + 1 >= sessionLines.length) {
-      void finishSession();
+      // Stay on lineResult until finishSession chooses summary or unlockCard.
+      // Setting summary here causes a flash when the last line also unlocks a group.
+      void finishSession()
+        .catch((err) => {
+          console.error('EyesUp: finishSession failed', err);
+          sessionUi = 'summary';
+        })
+        .finally(() => {
+          advancingAfterLine = false;
+        });
       return;
     }
     lineIndex += 1;
@@ -1008,6 +1115,7 @@
       mastery = { ...mastery, lastExpectedChar: null };
       lineGuideSnapshot = { ...mastery.levels };
     }
+    advancingAfterLine = false;
   }
 
   function applyStreakToProfile(p: ProfileRecord, today: string): ProfileRecord {
@@ -1379,6 +1487,7 @@
     });
     timedTestMode = true;
     timedTestEndsAt = 0;
+    endingTimedTest = false;
     sessionLines = [{ ...line, kind: 'timed_test' }];
     lineIndex = 0;
     sessionUi = 'handsReady';
@@ -1481,11 +1590,11 @@
     navigate('practice');
   }
 
-  async function saveOwnText() {
+  async function saveOwnText(): Promise<OwnTextRecord | null> {
     const title = ownTitle.trim();
     const body = ownBody.trim();
-    if (!body) return;
-    await getStorage().putOwnText({
+    if (!body) return null;
+    const saved = await getStorage().putOwnText({
       schemaVersion: STORAGE_SCHEMA_VERSION,
       title: title || 'Untitled',
       body,
@@ -1497,6 +1606,12 @@
     ownTitle = '';
     ownBody = '';
     await loadOwnTexts();
+    return saved;
+  }
+
+  async function practiseDraftOwnText() {
+    const saved = await saveOwnText();
+    if (saved) await startOwnTextPractice(saved);
   }
 
   async function deleteOwnText(id: number) {
@@ -1554,6 +1669,18 @@
     await getStorage().putProfile(profile);
   }
 
+  async function setDailyMinutes(dailyMinutes: 5 | 12 | 20) {
+    if (!profile) return;
+    profile = { ...profile, dailyMinutes, updatedAt: new Date().toISOString() };
+    await getStorage().putProfile(profile);
+  }
+
+  async function setKeyboardShape(keyboardShape: 'laptop' | 'full' | 'split') {
+    if (!profile) return;
+    profile = { ...profile, keyboardShape, updatedAt: new Date().toISOString() };
+    await getStorage().putProfile(profile);
+  }
+
   async function setSound(sound: boolean) {
     if (!profile) return;
     profile = {
@@ -1566,100 +1693,119 @@
   }
 
   async function finishProbesAndPlace() {
-    const { placeLearner } = await import('@eyesup/engine');
-    const sightedMinutes = Math.max(probeAStarted ? (performance.now() - probeAStarted) / 60000 : 0.75, 0.1);
-    const sightedWpm = netWpm(probeAChars, probeAErrors, sightedMinutes * 60000);
-    const blindAccuracy =
-      probeBBlindTotal > 0 ? probeBBlindCorrect / probeBBlindTotal : 0;
-    const q2 = (answers[1]?.[0] ?? 1) as 1 | 2 | 3 | 4;
-    const daily = ([5, 12, 20] as const)[(answers[3]?.[0] ?? 2) - 1] ?? 12;
-    const result = placeLearner({
-      blindAccuracy,
-      homeScore: probeBHome,
-      sightedWpm,
-      blindWpm: probeB3Wpm || sightedWpm * 0.5,
-      q2,
-    });
-    placedTrack = result.placedTrack;
-    activeTrack = result.activeTrack;
-    placementReason = result.reason;
+    probeBPlacing = true;
+    probeBPlaceError = '';
+    try {
+      const sightedMinutes = Math.max(
+        probeAStarted ? (performance.now() - probeAStarted) / 60000 : 0.75,
+        0.1,
+      );
+      const sightedWpm = netWpm(probeAChars, probeAErrors, sightedMinutes * 60000);
+      const blindAccuracy =
+        probeBBlindTotal > 0 ? probeBBlindCorrect / probeBBlindTotal : 0;
+      const q2 = (answers[1]?.[0] ?? 1) as 1 | 2 | 3 | 4;
+      const daily = ([5, 12, 20] as const)[(answers[3]?.[0] ?? 2) - 1] ?? 12;
+      const result = placeLearner({
+        blindAccuracy,
+        homeScore: probeBHome,
+        sightedWpm,
+        blindWpm: probeB3Wpm || sightedWpm * 0.5,
+        q2,
+      });
+      placedTrack = result.placedTrack;
+      activeTrack = result.activeTrack;
+      placementReason = result.reason;
 
-    const access = { ...DEFAULT_ACCESS };
-    const q6 = new Set(answers[5] ?? []);
-    if (q6.has(1)) access.textSizePx = 34;
-    if (q6.has(2)) access.theme = 'high-contrast';
-    if (q6.has(3)) access.reducedMotion = true;
-    if (q6.has(4)) access.fingerMap = 'one-hand-left';
-    if (q6.has(5)) access.fingerMap = 'one-hand-right';
-    if (q6.has(6)) access.sound = false;
+      const access = { ...DEFAULT_ACCESS };
+      const q6 = new Set(answers[5] ?? []);
+      if (q6.has(1)) access.textSizePx = 34;
+      if (q6.has(2)) access.theme = 'high-contrast';
+      if (q6.has(3)) access.reducedMotion = true;
+      if (q6.has(4)) access.fingerMap = 'one-hand-left';
+      if (q6.has(5)) access.fingerMap = 'one-hand-right';
+      if (q6.has(6)) access.sound = false;
 
-    const q1 = answers[0]?.[0] ?? 4;
-    const overlays: string[] = [];
-    if (q1 === 2) overlays.push('coder');
-    if (q1 === 3) overlays.push('numbers');
+      const q1 = answers[0]?.[0] ?? 4;
+      const overlays: string[] = [];
+      if (q1 === 2) overlays.push('coder');
+      if (q1 === 3) overlays.push('numbers');
 
-    const q5 = answers[4]?.[0] ?? 1;
-    const keyboardShape =
-      q5 === 2 ? 'full' : q5 === 3 ? 'split' : 'laptop';
+      const q5 = answers[4]?.[0] ?? 1;
+      const keyboardShape =
+        q5 === 2 ? 'full' : q5 === 3 ? 'split' : 'laptop';
 
-    const now = new Date().toISOString();
-    profile = {
-      schemaVersion: STORAGE_SCHEMA_VERSION,
-      id: 1,
-      layoutId: detectedLayout,
-      track: activeTrack,
-      placedTrack,
-      overlays,
-      accessProfile: access,
-      dailyMinutes: daily,
-      targetWpm: result.targetWpm,
-      goalWpm: result.goalWpm,
-      keyboardShape,
-      reminderTime: null,
-      streakDays: 0,
-      lastPracticeDate: null,
-      restDaysUsedThisWeek: 0,
-      weekStartIso: null,
-      eyesUpPoints: 0,
-      commitWeekStartedAt: null,
-      commitWeekCheckIns: 0,
-      createdAt: now,
-      updatedAt: now,
-    };
-    await getStorage().putProfile(profile);
+      const now = new Date().toISOString();
+      const nextProfile: ProfileRecord = {
+        schemaVersion: STORAGE_SCHEMA_VERSION,
+        id: 1,
+        layoutId: detectedLayout,
+        track: activeTrack,
+        placedTrack,
+        overlays,
+        accessProfile: access,
+        dailyMinutes: daily,
+        targetWpm: result.targetWpm,
+        goalWpm: result.goalWpm,
+        keyboardShape,
+        reminderTime: null,
+        streakDays: 0,
+        lastPracticeDate: null,
+        restDaysUsedThisWeek: 0,
+        weekStartIso: null,
+        eyesUpPoints: 0,
+        commitWeekStartedAt: null,
+        commitWeekCheckIns: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const base: BaselineRecord = {
+        schemaVersion: STORAGE_SCHEMA_VERSION,
+        id: 1,
+        answers,
+        sightedWpm,
+        sightedAccuracy: metricAccuracy(probeAChars - probeAErrors, probeAChars || 1),
+        blindWpm: probeB3Wpm,
+        blindAccuracy,
+        homeScore: probeBHome,
+        intervalCv: null,
+        rolloverShare: null,
+        detectedLayoutId: detectedLayout,
+        placedTrack,
+        takenAt: now,
+      };
 
-    const layoutObj = LAYOUTS[detectedLayout] ?? LAYOUTS['qwerty-us']!;
-    const seeded = seedKeysForPlacement(
-      layoutObj,
-      detectedLayout,
-      activeTrack,
-      result.targetWpm,
-      now,
-      { accurateBlindCodes: probeBAccurateCodes },
-    );
-    for (const rec of seeded) {
-      await getStorage().putKeyStat(rec);
+      // In-memory first so Result can open even if a later write fails.
+      profile = nextProfile;
+      baseline = base;
+      applyDisplaySettings(access);
+      navigate('result');
+
+      try {
+        await getStorage().putProfile(nextProfile);
+        await getStorage().putBaseline(base);
+        const layoutObj = LAYOUTS[detectedLayout] ?? LAYOUTS['qwerty-us']!;
+        const seeded = seedKeysForPlacement(
+          layoutObj,
+          detectedLayout,
+          activeTrack,
+          result.targetWpm,
+          now,
+          { accurateBlindCodes: probeBAccurateCodes },
+        );
+        for (const rec of seeded) {
+          await getStorage().putKeyStat(rec);
+        }
+      } catch (persistErr) {
+        console.error('EyesUp: probe placement persist failed', persistErr);
+      }
+    } catch (err) {
+      console.error('EyesUp: probe placement failed', err);
+      // Keep probeBDone true so the B3 timer $effect does not re-arm and loop.
+      // Manual retry still works: finishProbeB3 allows re-entry when probeBPlaceError is set.
+      probeBPlaceError = t.probeB.placeError;
+    } finally {
+      probeBPlacing = false;
     }
-
-    const base: BaselineRecord = {
-      schemaVersion: STORAGE_SCHEMA_VERSION,
-      id: 1,
-      answers,
-      sightedWpm,
-      sightedAccuracy: metricAccuracy(probeAChars - probeAErrors, probeAChars || 1),
-      blindWpm: probeB3Wpm,
-      blindAccuracy,
-      homeScore: probeBHome,
-      intervalCv: null,
-      rolloverShare: null,
-      detectedLayoutId: detectedLayout,
-      placedTrack,
-      takenAt: now,
-    };
-    await getStorage().putBaseline(base);
-    baseline = base;
-    applyDisplaySettings(access);
-    navigate('result');
   }
 
   function resetProbeA() {
@@ -1672,7 +1818,15 @@
     probeErrors = new Set();
   }
 
+  function clearProbeB3EndTimer() {
+    if (probeB3EndTimerId) {
+      window.clearTimeout(probeB3EndTimerId);
+      probeB3EndTimerId = 0;
+    }
+  }
+
   function resetProbeB() {
+    clearProbeB3EndTimer();
     probeBPhase = 'home';
     probeBHome = 0;
     probeBCaret = 0;
@@ -1682,6 +1836,8 @@
     probeB3Started = 0;
     probeB3RemainingSec = 0;
     probeBDone = false;
+    probeBPlacing = false;
+    probeBPlaceError = '';
     probeBAccurateCodes = [];
     probeErrors = new Set();
   }
@@ -1694,14 +1850,26 @@
   }
 
   function finishProbeB3() {
-    if (probeBDone || probeBPhase !== 'b3') return;
+    if (probeBPlacing) return;
+    if (probeBPhase !== 'b3') return;
+    if (probeBDone && !probeBPlaceError) return;
+    clearProbeB3EndTimer();
+    const isRetry = probeBDone && !!probeBPlaceError;
     probeBDone = true;
-    const elapsed = Math.max(1, performance.now() - (probeB3Started || performance.now()));
-    probeB3Wpm = netWpm(
-      probeBCaret,
-      Math.max(0, probeBBlindTotal - probeBBlindCorrect),
-      elapsed,
-    );
+    probeB3RemainingSec = 0;
+    probeBPlaceError = '';
+    // Score only on the first finish — retries must not include idle/error time.
+    if (!isRetry) {
+      const elapsed = Math.max(
+        1,
+        Math.min(20_000, performance.now() - (probeB3Started || performance.now())),
+      );
+      probeB3Wpm = netWpm(
+        probeBCaret,
+        Math.max(0, probeBBlindTotal - probeBBlindCorrect),
+        elapsed,
+      );
+    }
     void finishProbesAndPlace();
   }
 
@@ -1996,6 +2164,12 @@
             {t.probeB.countdown.replace('{seconds}', String(probeB3RemainingSec))}
           </p>
         {/if}
+        {#if probeBPlaceError}
+          <p class="status-pill warn" role="alert">{probeBPlaceError}</p>
+        {/if}
+        {#if probeBPlacing}
+          <p class="status-pill" role="status">{t.probeB.placing}</p>
+        {/if}
         {#if probeBPhase === 'home'}
           <p class="probe-home-label">{t.probeB.homeLabel}</p>
           <Keyboard
@@ -2017,6 +2191,11 @@
           </div>
           <Hands {layout} mode="rest" label={t.a11y.handsRest} />
         {/if}
+        {#if probeBPhase === 'b3' && (probeB3RemainingSec <= 0 || probeBPlaceError)}
+          <button type="button" class="primary" disabled={probeBPlacing} onclick={() => finishProbeB3()}>
+            {t.probeB.continue}
+          </button>
+        {/if}
       </div>
     {:else if route === 'result'}
       <ResultScreen
@@ -2026,6 +2205,10 @@
         placementReason={placementReason}
         detectedLayout={detectedLayout}
         trackOptions={[...TRACK_OPTIONS]}
+        sightedWpm={baseline?.sightedWpm ?? null}
+        blindWpm={baseline?.blindWpm ?? null}
+        blindAccuracy={baseline?.blindAccuracy ?? null}
+        homeScore={baseline?.homeScore ?? null}
         onOverride={(tr) => {
           activeTrack = tr;
           if (profile) {
@@ -2035,7 +2218,12 @@
         }}
         onLayoutChange={(id) => {
           detectedLayout = id;
+          if (profile) {
+            profile = { ...profile, layoutId: id, updatedAt: new Date().toISOString() };
+            void getStorage().putProfile(profile);
+          }
         }}
+        onContinue={() => void continueFromResult()}
       />
     {:else if route === 'today'}
       <TodayScreen
@@ -2046,6 +2234,7 @@
         track={profile?.track ?? placedTrack}
         {levels}
         reducedMotion={profile?.accessProfile.reducedMotion ?? false}
+        onStart={() => void startSession()}
       >
         {#snippet extras()}
           {#if profile?.track === 'retrain'}
@@ -2092,12 +2281,13 @@
         {/snippet}
       </TodayScreen>
     {:else if route === 'practice'}
+      <div class="practice-stage">
       {#if isDesktop}
-        <p>
-          <button type="button" onclick={() => void toggleDesktopFullscreen()}>
+        <div class="practice-top">
+          <button type="button" class="practice-chip" onclick={() => void toggleDesktopFullscreen()}>
             {desktopFullscreen ? t.desktop.exitFullscreen : t.desktop.fullscreen}
           </button>
-        </p>
+        </div>
       {/if}
       {#if sessionUi === 'handsReady'}
         <div class="state-card">
@@ -2117,8 +2307,10 @@
       {:else if sessionUi === 'lineResult'}
         <div class="state-card">
         <h1>{t.practice.lineResult}</h1>
-        <p>{t.practice.wpm}: {lastLineWpm.toFixed(0)}</p>
-        <p>{t.practice.accuracy}: {(lastLineAcc * 100).toFixed(0)}%</p>
+        <div class="stat-row">
+          <div class="stat"><span class="stat-value">{lastLineWpm.toFixed(0)}</span><span class="stat-label">{t.practice.wpm}</span></div>
+          <div class="stat"><span class="stat-value">{(lastLineAcc * 100).toFixed(0)}%</span><span class="stat-label">{t.practice.accuracy}</span></div>
+        </div>
         {#if lastLineSlowest}
           <p>{t.practice.slowest}: {lastLineSlowest.replace(/^Key/, '')}</p>
         {/if}
@@ -2130,6 +2322,10 @@
               .replace('{to}', String(ch.to))}
           </p>
         {/each}
+        <button type="button" class="practice-cta" onclick={() => advanceAfterLine()}>
+          {t.practice.continue}
+          <kbd>Enter</kbd>
+        </button>
         <p class="hint">{t.questions.continue}</p>
         </div>
       {:else if sessionUi === 'breakCard'}
@@ -2138,6 +2334,10 @@
         <p class="hint">
           {t.practice.breakCountdown.replace('{seconds}', String(breakRemainingSec))}
         </p>
+        <button type="button" class="practice-cta" onclick={() => skipBreak()}>
+          {t.practice.continue}
+          <kbd>Enter</kbd>
+        </button>
         </div>
       {:else if sessionUi === 'unlockCard'}
         <div class="state-card">
@@ -2145,14 +2345,20 @@
         {#key unlockReachNonce}
           <Keyboard {layout} mode="zones" hands="reach" target={unlockTarget} {levels} reducedMotion={profile?.accessProfile.reducedMotion ?? false} />
         {/key}
+        <button type="button" class="practice-cta" onclick={() => continueFromUnlock()}>
+          {t.practice.continue}
+          <kbd>Enter</kbd>
+        </button>
         <p class="hint">{t.practice.unlockReplay}</p>
         </div>
       {:else if sessionUi === 'summary'}
-        <div class="state-card">
+        <div class="state-card summary-card">
         <h1>{t.practice.summary}</h1>
-        <p>{t.practice.wpm}: {lastLineWpm.toFixed(0)}</p>
-        <p>{t.practice.accuracy}: {(lastLineAcc * 100).toFixed(0)}%</p>
-        <p>{t.practice.eyesUpEarned}: {sessionEyesUpDelta}</p>
+        <div class="stat-row">
+          <div class="stat"><span class="stat-value">{lastLineWpm.toFixed(0)}</span><span class="stat-label">{t.practice.wpm}</span></div>
+          <div class="stat"><span class="stat-value">{(lastLineAcc * 100).toFixed(0)}%</span><span class="stat-label">{t.practice.accuracy}</span></div>
+          <div class="stat"><span class="stat-value">{sessionEyesUpDelta}</span><span class="stat-label">{t.practice.eyesUpEarned}</span></div>
+        </div>
         {#if sessionSlowestPair}
           <p>{t.practice.slowestPair}: {sessionSlowestPair}</p>
         {/if}
@@ -2168,6 +2374,10 @@
             </p>
           {/each}
         {/if}
+        <button type="button" class="practice-cta" onclick={() => leaveSummary()}>
+          {t.practice.backToToday}
+          <kbd>Enter</kbd>
+        </button>
         <p class="hint">{t.practice.done}</p>
         {#if updateWaiting}
           <aside class="update-banner" role="status">
@@ -2178,6 +2388,7 @@
         {/if}
         </div>
       {:else if currentLine}
+        <div class="practice-live">
         {#if notices.includes('caps_lock')}
           <p class="status-pill warn" role="status">{t.practice.capsLock}</p>
         {/if}
@@ -2228,302 +2439,134 @@
         {:else}
           <Hands {layout} mode="rest" label={t.a11y.handsRest} />
         {/if}
+        </div>
       {:else}
+        <div class="state-card">
         <h1>{t.practice.notStarted}</h1>
         <p class="hint">{t.practice.backToToday}</p>
-        <button type="button" onclick={() => navigate('today')}>{t.practice.backToToday}</button>
-      {/if}
-    {:else if route === 'progress'}
-      <HubShell {t} route="progress" trackLine={profile ? t.today.trackLine.replace('{track}', profile.track) : undefined}>
-      <h1>{t.progress.title}</h1>
-      <p>{t.progress.eyesUpPoints}: {profile?.eyesUpPoints ?? 0}</p>
-      <section aria-labelledby="heatmap-heading">
-        <h2 id="heatmap-heading">{t.progress.heatmap}</h2>
-        <p class="hint">{t.progress.heatmapHint}</p>
-        {#if progressKeys.length === 0}
-          <p>{t.progress.noSessions}</p>
-        {:else}
-          {@const heatMap = Object.fromEntries(progressKeys.map((rec) => [rec.code, confidenceForKey(rec)]))}
-          <Keyboard
-            {layout}
-            mode="heat"
-            hands="none"
-            heat={heatMap}
-            numbers={true}
-            framed={true}
-            label={t.a11y.heatmap}
-            reducedMotion={profile?.accessProfile.reducedMotion ?? false}
-          />
-        {/if}
-      </section>
-      <section aria-labelledby="history-heading">
-        <h2 id="history-heading">{t.progress.history}</h2>
-        {#if historySessions.length === 0}
-          <p>{t.progress.noSessions}</p>
-        {:else}
-          <ol class="history">
-            {#each historySessions as s}
-              <li>
-                {t.progress.sessionLine
-                  .replace('{wpm}', (s.netWpm ?? 0).toFixed(0))
-                  .replace('{wpmLabel}', t.practice.wpm)
-                  .replace('{accuracy}', ((s.accuracy ?? 0) * 100).toFixed(0))}
-              </li>
-            {/each}
-          </ol>
-        {/if}
-      </section>
-      <section aria-labelledby="milestones-heading">
-        <h2 id="milestones-heading">{t.progress.milestones}</h2>
-        {#if progressMilestones.length === 0}
-          <p>{t.progress.noMilestones}</p>
-        {:else}
-          <ul>
-            {#each progressMilestones as m}
-              <li>
-                {t.progress.milestoneLine
-                  .replace('{id}', m.id)
-                  .replace('{date}', m.reachedAt.slice(0, 10))}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </section>
-      {#if crossover && baseline}
-        <section aria-labelledby="progress-crossover">
-          <h2 id="progress-crossover">{t.progress.crossover}</h2>
-          <CrossoverChart
-            baselineWpm={baseline.sightedWpm ?? 30}
-            currentBlindWpm={(baseline.sightedWpm ?? 30) + crossover.gap}
-            crossed={crossover.crossed}
-            label={t.a11y.crossoverChart}
-          />
-          {#if crossover.crossed}
-            <p>{t.today.crossoverReached}</p>
-          {:else}
-            <p>{t.today.crossover}: {crossover.gap.toFixed(1)}</p>
-            {#if crossover.projectedSessionsFromNow != null}
-              <p>{fillTemplate(t.today.crossoverProjected, crossover.projectedSessionsFromNow)}</p>
-            {/if}
-          {/if}
-        </section>
-      {/if}
-      </HubShell>
-    {:else if route === 'library'}
-      <HubShell {t} route="library" trackLine={profile ? t.today.trackLine.replace('{track}', profile.track) : undefined}>
-      <div class="library-hub">
-      <h1>{t.library.title}</h1>
-      <div class="library-actions">
-        <button type="button" onclick={() => { orient = createOrientState(); navigate('orient'); }}>{t.library.orient}</button>
-        <button type="button" onclick={() => void startTimedTest()}>{t.library.timedTestStart}</button>
-        {#if profile && isCoderEnabled(profile.overlays)}
-          <button type="button" onclick={() => void startCoderPractice()}>{t.library.coderStart}</button>
-        {/if}
-        {#if profile && isNumbersEnabled(profile.overlays)}
-          <button type="button" onclick={() => void startNumbersPractice()}>{t.library.numbersStart}</button>
-        {/if}
-      </div>
-      <section class="settings-group" aria-labelledby="own-text-heading">
-        <h2 id="own-text-heading">{t.library.ownText}</h2>
-        <label>
-          {t.library.ownTextTitle}
-          <input type="text" bind:value={ownTitle} />
-        </label>
-        <label>
-          {t.library.ownTextBody}
-          <textarea rows="5" bind:value={ownBody}></textarea>
-        </label>
-        <button type="button" onclick={() => void saveOwnText()}>{t.library.ownTextSave}</button>
-        {#if ownTexts.length === 0}
-          <p>{t.library.ownTextEmpty}</p>
-        {:else}
-          <ul class="own-list">
-            {#each ownTexts as text}
-              <li>
-                <strong>{text.title}</strong>
-                <button type="button" onclick={() => void startOwnTextPractice(text)}>{t.library.ownTextPractise}</button>
-                <button type="button" onclick={() => void deleteOwnText(text.id)}>{t.library.ownTextDelete}</button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </section>
-      </div>
-      </HubShell>
-    {:else if route === 'settings'}
-      <HubShell {t} route="settings" trackLine={profile ? t.today.trackLine.replace('{track}', profile.track) : undefined}>
-      <div class="settings-groups">
-      <h1>{t.settings.title}</h1>
-      <section class="settings-group" aria-labelledby="settings-keyboard">
-        <h2 id="settings-keyboard">{t.settings.groupKeyboard}</h2>
-        <label>
-          {t.settings.layout}
-          <select
-            value={profile?.layoutId}
-            onchange={(e) => {
-              if (!profile) return;
-              profile = { ...profile, layoutId: e.currentTarget.value, updatedAt: new Date().toISOString() };
-              void getStorage().putProfile(profile);
-            }}
-          >
-            <option value="qwerty-us">{t.layouts.qwertyUs}</option>
-            <option value="qwerty-uk">{t.layouts.qwertyUk}</option>
-            <option value="azerty-fr">{t.layouts.azertyFr}</option>
-          </select>
-        </label>
-      </section>
-      <section class="settings-group" aria-labelledby="settings-learning">
-        <h2 id="settings-learning">{t.settings.groupLearning}</h2>
-        <label>
-          {t.settings.track}
-          <select
-            value={profile?.track}
-            onchange={(e) => void setTrack(e.currentTarget.value as Track)}
-          >
-            {#each TRACK_OPTIONS as tr}
-              <option value={tr}>{tr}</option>
-            {/each}
-          </select>
-        </label>
-        <p class="hint">{t.settings.trackKeepProgress}</p>
-        {#if baseline && profile && baseline.placedTrack !== profile.track}
-          <button type="button" onclick={() => void switchToPlacedTrack()}>{t.settings.switchPlaced}</button>
-        {/if}
-        <label>
-          {t.settings.goal}
-          <select
-            value={profile?.goalWpm}
-            onchange={(e) => void setGoalWpm(Number(e.currentTarget.value))}
-          >
-            {#each GOAL_OPTIONS as w}
-              <option value={w}>{w}</option>
-            {/each}
-          </select>
-        </label>
-      </section>
-      <section class="settings-group" aria-labelledby="settings-access">
-        <h2 id="settings-access">{t.settings.groupAccess}</h2>
-        <label>
-          <input
-            type="checkbox"
-            checked={profile?.accessProfile.sound}
-            onchange={(e) => void setSound(e.currentTarget.checked)}
-          />
-          {t.settings.sound}
-        </label>
-        <p>{t.settings.textSize}: {profile?.accessProfile.textSizePx}</p>
-        <button type="button" onclick={() => setTextSize(-2)}>{t.controls.smaller}</button>
-        <button type="button" onclick={() => setTextSize(2)}>{t.controls.larger}</button>
-        <div>
-          <button type="button" onclick={() => setTheme('light')}>{t.settings.themeLight}</button>
-          <button type="button" onclick={() => setTheme('dark')}>{t.settings.themeDark}</button>
-          <button type="button" onclick={() => setTheme('high-contrast')}>{t.settings.themeHighContrast}</button>
+        <button type="button" class="practice-chip" onclick={() => navigate('today')}>{t.practice.backToToday}</button>
         </div>
-        <label>
-          <input
-            type="checkbox"
-            checked={profile?.accessProfile.reducedMotion}
-            onchange={(e) => {
-              if (!profile) return;
-              profile = {
-                ...profile,
-                accessProfile: { ...profile.accessProfile, reducedMotion: e.currentTarget.checked },
-                updatedAt: new Date().toISOString(),
-              };
-              applyDisplaySettings(profile.accessProfile);
-              void getStorage().putProfile(profile);
-            }}
-          />
-          {t.settings.reducedMotion}
-        </label>
-        <label>
-          {t.settings.fingerMap}
-          <select
-            value={profile?.accessProfile.fingerMap ?? 'default'}
-            onchange={(e) => {
-              const current = profile;
-              if (!current) return;
-              const { fingerMap: _omit, ...restAccess } = current.accessProfile;
-              const value = e.currentTarget.value;
-              const accessProfile =
-                value === 'default' ? restAccess : { ...restAccess, fingerMap: value };
-              const next = {
-                ...current,
-                accessProfile,
-                updatedAt: new Date().toISOString(),
-              };
-              profile = next;
-              applyDisplaySettings(next.accessProfile);
-              void getStorage().putProfile(next);
-            }}
-          >
-            <option value="default">{t.settings.fingerMapDefault}</option>
-            <option value="one-hand-left">{t.settings.fingerMapOneHandLeft}</option>
-            <option value="one-hand-right">{t.settings.fingerMapOneHandRight}</option>
-            <option value="reduced">{t.settings.fingerMapReduced}</option>
-          </select>
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={profile?.accessProfile.font === 'dyslexia'}
-            onchange={(e) => {
-              const current = profile;
-              if (!current) return;
-              const { font: _omit, ...restAccess } = current.accessProfile;
-              const accessProfile = e.currentTarget.checked
-                ? { ...restAccess, font: 'dyslexia' }
-                : restAccess;
-              const next = {
-                ...current,
-                accessProfile,
-                updatedAt: new Date().toISOString(),
-              };
-              profile = next;
-              applyDisplaySettings(next.accessProfile);
-              void getStorage().putProfile(next);
-            }}
-          />
-          {t.settings.dyslexiaFont}
-        </label>
-      </section>
-      <section class="settings-group" aria-labelledby="settings-data">
-        <h2 id="settings-data">{t.settings.groupData}</h2>
-        <button type="button" onclick={() => void exportData()}>{t.settings.export}</button>
-        <button type="button" onclick={triggerWelcomeImport}>{t.settings.import}</button>
-        <label>
-          {t.settings.reminderTime}
-          <input
-            type="time"
-            value={profile?.reminderTime ?? ''}
-            onchange={(e) => {
-              if (!profile) return;
-              const raw = e.currentTarget.value || null;
-              const parsed = parseReminderTime(raw);
-              profile = {
-                ...profile,
-                reminderTime: parsed ? formatReminderTime(parsed) : null,
-                updatedAt: new Date().toISOString(),
-              };
-              void getStorage().putProfile(profile);
-            }}
-          />
-        </label>
-        <p class="hint">{t.settings.reminderHint}</p>
-        {#if profile?.reminderTime}
-          <button
-            type="button"
-            onclick={() => {
-              if (!profile) return;
-              profile = { ...profile, reminderTime: null, updatedAt: new Date().toISOString() };
-              void getStorage().putProfile(profile);
-            }}
-          >{t.settings.reminderOff}</button>
-        {/if}
-        <button type="button" onclick={() => void deleteAll()}>{t.settings.delete}</button>
-      </section>
+      {/if}
       </div>
-      </HubShell>
+    {:else if route === 'progress'}
+      <ProgressScreen
+        {t}
+        {layout}
+        trackLine={profile ? t.today.trackLine.replace('{track}', profile.track) : undefined}
+        eyesUpPoints={profile?.eyesUpPoints ?? 0}
+        {progressKeys}
+        {historySessions}
+        {progressMilestones}
+        heatMap={Object.fromEntries(progressKeys.map((rec) => [rec.code, confidenceForKey(rec)]))}
+        crossover={crossover && baseline ? crossover : null}
+        baselineWpm={baseline?.sightedWpm ?? null}
+        currentBlindWpm={
+          baseline ? baseline.sightedWpm + (crossover?.gap ?? 0) : null
+        }
+        reducedMotion={profile?.accessProfile.reducedMotion ?? false}
+      />
+    {:else if route === 'library'}
+      <LibraryScreen
+        {t}
+        trackLine={profile ? t.today.trackLine.replace('{track}', profile.track) : undefined}
+        bind:ownTitle
+        bind:ownBody
+        {ownTexts}
+        coderEnabled={Boolean(profile && isCoderEnabled(profile.overlays))}
+        numbersEnabled={Boolean(profile && isNumbersEnabled(profile.overlays))}
+        onOrient={() => {
+          orient = createOrientState();
+          navigate('orient');
+        }}
+        onTimedTest={() => void startTimedTest()}
+        onCoder={() => void startCoderPractice()}
+        onNumbers={() => void startNumbersPractice()}
+        onSaveOwnText={() => void saveOwnText()}
+        onPractiseDraft={() => void practiseDraftOwnText()}
+        onPractiseOwnText={(text) => void startOwnTextPractice(text)}
+        onDeleteOwnText={(id) => void deleteOwnText(id)}
+      />
+    {:else if route === 'settings'}
+      <SettingsScreen
+        {t}
+        trackLine={profile ? t.today.trackLine.replace('{track}', profile.track) : undefined}
+        {profile}
+        trackOptions={[...TRACK_OPTIONS]}
+        goalOptions={[...GOAL_OPTIONS]}
+        placedTrackDiffers={Boolean(
+          baseline && profile && baseline.placedTrack !== profile.track,
+        )}
+        onLayoutChange={(id) => {
+          if (!profile) return;
+          profile = { ...profile, layoutId: id, updatedAt: new Date().toISOString() };
+          void getStorage().putProfile(profile);
+        }}
+        onShapeChange={(shape) => void setKeyboardShape(shape)}
+        onTrackChange={(tr) => void setTrack(tr)}
+        onDailyChange={(mins) => void setDailyMinutes(mins)}
+        onGoalChange={(w) => void setGoalWpm(w)}
+        onSwitchPlaced={() => void switchToPlacedTrack()}
+        onSoundChange={(on) => void setSound(on)}
+        onTextSize={(delta) => setTextSize(delta)}
+        onTheme={(theme) => setTheme(theme)}
+        onReducedMotion={(on) => {
+          if (!profile) return;
+          profile = {
+            ...profile,
+            accessProfile: { ...profile.accessProfile, reducedMotion: on },
+            updatedAt: new Date().toISOString(),
+          };
+          applyDisplaySettings(profile.accessProfile);
+          void getStorage().putProfile(profile);
+        }}
+        onFingerMap={(value) => {
+          const current = profile;
+          if (!current) return;
+          const { fingerMap: _omit, ...restAccess } = current.accessProfile;
+          const accessProfile =
+            value === 'default' ? restAccess : { ...restAccess, fingerMap: value };
+          const next = {
+            ...current,
+            accessProfile,
+            updatedAt: new Date().toISOString(),
+          };
+          profile = next;
+          applyDisplaySettings(next.accessProfile);
+          void getStorage().putProfile(next);
+        }}
+        onDyslexia={(on) => {
+          const current = profile;
+          if (!current) return;
+          const { font: _omit, ...restAccess } = current.accessProfile;
+          const accessProfile = on ? { ...restAccess, font: 'dyslexia' } : restAccess;
+          const next = {
+            ...current,
+            accessProfile,
+            updatedAt: new Date().toISOString(),
+          };
+          profile = next;
+          applyDisplaySettings(next.accessProfile);
+          void getStorage().putProfile(next);
+        }}
+        onExport={() => void exportData()}
+        onImport={triggerWelcomeImport}
+        onDelete={() => void deleteAll()}
+        onReminderChange={(raw) => {
+          if (!profile) return;
+          const parsed = parseReminderTime(raw);
+          profile = {
+            ...profile,
+            reminderTime: parsed ? formatReminderTime(parsed) : null,
+            updatedAt: new Date().toISOString(),
+          };
+          void getStorage().putProfile(profile);
+        }}
+        onReminderOff={() => {
+          if (!profile) return;
+          profile = { ...profile, reminderTime: null, updatedAt: new Date().toISOString() };
+          void getStorage().putProfile(profile);
+        }}
+      />
     {/if}
   </main>
 {/if}
@@ -2546,15 +2589,106 @@
     margin: 0;
     padding: 0;
   }
+  .page[data-route='practice'] {
+    background: var(--color-surface-page, #f6f4ef);
+    font-family: var(--font-family-ui, 'Atkinson Hyperlegible', system-ui, sans-serif);
+  }
+  .practice-stage {
+    min-height: 100vh;
+    box-sizing: border-box;
+    padding: 24px 32px 48px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    align-items: center;
+  }
+  .practice-top {
+    width: 100%;
+    max-width: 56rem;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .practice-chip {
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--color-surface-border, #e4e1da);
+    background: var(--color-surface-muted, #f1efea);
+    color: var(--color-ink-secondary, #5b616b);
+    cursor: pointer;
+  }
+  .practice-live {
+    width: 100%;
+    max-width: 56rem;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    align-items: stretch;
+  }
   .page[data-route='practice'] .state-card {
-    padding: 1.5rem;
+    padding: 1.75rem;
     border-radius: var(--radius-panel, 20px);
     background: var(--color-surface-card, #fff);
     border: 1px solid var(--color-surface-border, #e4e1da);
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 0.85rem;
+    width: 100%;
     max-width: 40rem;
+  }
+  .page[data-route='practice'] .state-card h1 {
+    margin: 0;
+    font-size: 28px;
+    letter-spacing: -0.02em;
+  }
+  .stat-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .stat {
+    flex: 1 1 120px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--color-surface-muted, #f1efea);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .stat-value {
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .stat-label {
+    font-size: 13px;
+    color: var(--color-ink-secondary, #5b616b);
+  }
+  .practice-cta {
+    font: inherit;
+    font-size: 16px;
+    font-weight: 700;
+    min-height: 44px;
+    padding: 12px 22px;
+    border: none;
+    border-radius: 10px;
+    background: var(--color-accent, #2f5bea);
+    color: #fff;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    align-self: flex-start;
+  }
+  .practice-cta kbd {
+    font-family: var(--font-family-practice, 'JetBrains Mono', monospace);
+    font-size: 12px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.2);
   }
   .page[data-route='practice'] .status-pill {
     display: inline-flex;
@@ -2610,23 +2744,10 @@
     gap: 0.75rem;
   }
   .device-screen,
-  .desktop-import-screen,
-  .library-hub,
-  .settings-groups {
+  .desktop-import-screen {
     display: flex;
     flex-direction: column;
     gap: 1.25rem;
-  }
-  .settings-group {
-    padding: 1.25rem;
-    border-radius: var(--radius-card, 12px);
-    background: var(--color-surface-card, #fff);
-    border: 1px solid var(--color-surface-border, #e4e1da);
-  }
-  .library-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.75rem;
   }
   .nav {
     display: flex;
@@ -2654,25 +2775,14 @@
     margin-top: 1.5rem;
   }
   p,
-  li,
   label,
   button,
-  input,
-  textarea,
-  select {
+  input {
     font-family: var(--font-family-ui, sans-serif);
   }
   label {
     display: block;
     margin: 0.75rem 0;
-  }
-  input[type='text'],
-  textarea,
-  select {
-    display: block;
-    width: 100%;
-    max-width: 28rem;
-    margin-top: 0.25rem;
   }
   .hint {
     color: var(--color-ink-secondary, #5b616b);
@@ -2693,20 +2803,6 @@
   .probe-home-label {
     font-family: var(--font-family-ui, sans-serif);
     margin: 0.75rem 0;
-  }
-  .history {
-    padding-left: 1.25rem;
-  }
-  .own-list {
-    list-style: none;
-    padding: 0;
-  }
-  .own-list li {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    align-items: center;
-    margin: 0.5rem 0;
   }
   .device-banner {
     padding: 0.75rem 1.5rem;

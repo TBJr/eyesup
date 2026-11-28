@@ -50,9 +50,10 @@
     flex-wrap: wrap;
     background: var(--color-surface-page, #f6f4ef);
     color: var(--color-ink-primary, #16181d);
+    font-family: var(--font-family-ui, 'Atkinson Hyperlegible', system-ui, sans-serif);
   }
   .side {
-    flex: 1 1 200px;
+    flex: 0 0 220px;
     box-sizing: border-box;
     padding: 24px 16px;
     background: var(--color-surface-card, #fff);
@@ -60,6 +61,23 @@
     display: flex;
     flex-direction: column;
     gap: 24px;
+    position: sticky;
+    top: 0;
+    align-self: flex-start;
+    min-height: 100vh;
+  }
+  @media (max-width: 800px) {
+    .side {
+      flex: 1 1 100%;
+      position: static;
+      min-height: 0;
+      border-right: none;
+      border-bottom: 1px solid var(--color-surface-border, #e4e1da);
+    }
+    .links {
+      flex-direction: row;
+      flex-wrap: wrap;
+    }
   }
   .brand {
     padding: 0 8px;
@@ -77,8 +95,12 @@
     border-radius: 10px;
     font-size: 15px;
     text-decoration: none;
+    color: var(--color-ink-secondary, #5b616b);
+    min-height: var(--target-touch, 44px);
+  }
+  .links a:hover {
     color: var(--color-ink-primary, #16181d);
-    min-height: 44px;
+    background: var(--color-surface-muted, #f1efea);
   }
   .links a[aria-current='page'] {
     background: color-mix(in srgb, var(--color-accent, #2f5bea) 12%, transparent);
@@ -88,9 +110,10 @@
   }
   .meta {
     margin-top: auto;
+    margin-bottom: 0;
     padding: 12px;
     border-radius: 10px;
-    background: var(--color-surface-page, #f6f4ef);
+    background: var(--color-surface-muted, #f1efea);
     font-size: 13px;
     line-height: 1.5;
     color: var(--color-ink-secondary, #5b616b);
@@ -99,7 +122,7 @@
     flex: 999 1 560px;
     min-width: 0;
     box-sizing: border-box;
-    padding: 32px 40px;
+    padding: 32px 40px 48px;
     display: flex;
     flex-direction: column;
     gap: 24px;
