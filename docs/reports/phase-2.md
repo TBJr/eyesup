@@ -1,7 +1,7 @@
 # Phase 2 report
 
-**Date:** 2026-11-04  
-**Status:** Engineering complete on `main` / `phase-3` follow-on. Gate C still needs a real day-30 cohort.
+**Date:** 2026-11-28  
+**Status:** Engineering complete on `main`. Gate C still needs a real day-30 cohort.
 
 ## Delivered
 
@@ -15,7 +15,7 @@
 | EU-039 Own text | Library CRUD + practise |
 | EU-040 Access maps | Finger map + dyslexia spacing in Settings |
 | EU-041 Public site / device | `site-public/`, `#/device` |
-| EU-034/035/038 | Deferred (Should/Could); coder snippets data only |
+| EU-034/035/038 | Delivered as helpers + Library wiring on `main` (`5dab835`); see [phase-3.md](phase-3.md) |
 
 ## Defaults (open PO questions)
 

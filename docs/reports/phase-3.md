@@ -1,7 +1,7 @@
 # Phase 3 report
 
-**Date:** 2026-11-05  
-**Integration:** `main` (historical draft PR #5 / `phase-3` superseded by `main` @ consolidation; day-to-day work merges to `main`)
+**Date:** 2026-11-28  
+**Integration:** `main` only (historical draft PR #5 / `phase-3` superseded; `phase-*` remotes deleted; day-to-day work merges to `main`)
 
 ## Delivered (engineering)
 
@@ -13,10 +13,27 @@
 | EU-045 Signing | Conditional on secrets; names in runbook / owner checklist |
 | EU-046 Auto-updates | Stub commands + between-session banner; real plugin waits on keys |
 | EU-048 Window state | `window.json` restore; practice fullscreen toggle |
-| EU-047 Reminders | Unparked for engineering (Could); not built yet |
+| EU-047 Reminders | Settings + desktop poll built; Tauri `show_reminder_notification` is a no-op stub; real `tauri-plugin-notification` waits on owner approval |
 | EU-049 Matrix + stores | Owner checklist only |
-| EU-050 Orient / Welcome design | Orient extracted; stepper + posture/zones/reach; Library replay; axe smoke |
+| EU-050 Orient / Welcome design | Orient extracted; stepper + posture/zones/reach; key-sequence progression; Library replay; axe smoke |
 | EU-051 Progress / Library / Settings visuals | HubShell side nav; heatmap + crossover; Settings Keyboard/Learning/Access/Data groups |
+
+## Complete learner build (`5dab835`)
+
+Landed on `main` after Orient / design fidelity (PR #6):
+
+- Mastery wired into practice sessions (`recordKeyPress`, fade, unlocks, eyes-up points)
+- Real Probe A/B keystroke scoring; Adaptive / Fluency key seeding; Result routes by track
+- Library helpers for Coder (EU-034), Numbers (EU-035) and Ghost race (EU-038); reminders helpers (EU-047) as above
+- Unsigned packaging matrix expanded (universal macOS, Windows ARM64) plus Flatpak stub docs under `apps/desktop/flatpak/`
+- EU-053 Fire Typing Game remains parked (Future / Could) until Gate B and an explicit product-owner go
+
+## CI and test hardening
+
+- Welcome composition baselines: darwin and Linux under `tests/e2e/visual.spec.ts-snapshots/`
+- Synthetic paint smoke in `tests/e2e/latency.spec.ts` is browser-aware (50 ms Chromium/Firefox, 200 ms WebKit); **not** NFR-01 — that remains Gate D / keyboard-test K14
+- Pages subpath smoke asserts current Welcome headline, privacy line and CTA
+- `.github/workflows/ci.yml` caches Playwright browsers and uploads `playwright-output` on e2e failure
 
 ## Design fidelity (engineering)
 
