@@ -42,6 +42,11 @@ Release workflow signing steps stay skipped while `TAURI_SIGNING_PRIVATE_KEY` is
 - [ ] Microsoft Store listing and package submission (signed MSI/MSIX as required)
 - [ ] Flathub update or first submission pull request
 - [ ] Confirm installers from the draft GitHub release match store builds
+- [ ] Fill in the Flatpak stub under `apps/desktop/flatpak/` when Flathub work starts (manifest is a stub, not a Tauri bundle target)
+
+## Desktop reminders (EU-047)
+
+- [ ] Approve enabling `tauri-plugin-notification` (or an equivalent) so the desktop reminder poll can show a real OS notification; until then `show_reminder_notification` stays a no-op stub
 
 ## Confirm ADR 0001
 

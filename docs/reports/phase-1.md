@@ -1,7 +1,7 @@
 # Phase 1 report
 
 **Date:** 2026-11-03  
-**Branch at close:** `main` (PR #2 merged); follow-on hardening on `phase-2`
+**Branch at close:** `main` (PR #2 merged). The historical `phase-2` integration branch was merged and deleted; follow-on work continues on `main`.
 
 ## Delivered
 
@@ -25,4 +25,4 @@ typecheck, lint, test (~92% engine coverage), build, size (~100 KB gzipped), e2e
 
 ## Engineering note
 
-Synthetic Gate B fixtures pass the report script (≥50% home-row ready). Real cohort evidence is required before treating Gate B as accepted in product terms. Phase 2 engineering proceeds on `phase-2` per finish roadmap.
+Synthetic Gate B fixtures pass the report script (≥50% home-row ready). Real cohort evidence is required before treating Gate B as accepted in product terms. Phase 2 and later engineering landed on `main`.

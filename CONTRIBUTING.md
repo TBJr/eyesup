@@ -20,9 +20,16 @@ Thanks for helping people learn to type without looking. This guide covers setup
 
 ## Branches and commits
 
-- Integrate via **`main`**: open small feature branches from `main` (`feat/eu-013-mastery-model`, `fix/short-name`, `docs/short-name`). Historical `phase-*` branches remain for past integration PRs only.
+- Integrate via **`main`**: open short-lived feature branches from `main` (`feat/eu-013-mastery-model`, `fix/short-name`, `docs/short-name`), merge the PR when CI is green, then delete the branch. Do not keep long-lived `phase-*` or feature remotes.
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): `feat(engine): add pair confidence`, `fix(desktop): read AltGr on Linux`.
 - Keep pull requests small enough to review in 20 minutes.
+
+## Visual baselines
+
+Playwright composition screenshots live under `tests/e2e/visual.spec.ts-snapshots/` (for example `01-welcome-chromium-darwin.png` and `01-welcome-chromium-linux.png`).
+
+- Update local (darwin) baselines with `pnpm exec playwright test tests/e2e/visual.spec.ts --update-snapshots` after a product-owner visual pass.
+- Linux baselines are produced on `ubuntu-latest`. When CI fails for a missing snapshot, download the `playwright-output` artifact from the failed run, copy the `*-linux.png` files into that folder, and commit them. Do not loosen `maxDiffPixelRatio` or skip browsers to get green.
 
 ## Sign your commits
 
